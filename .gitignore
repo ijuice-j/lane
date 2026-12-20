@@ -1,0 +1,15 @@
+# Secrets: each PC makes its own keys on first run
+*.key
+# Per-PC settings
+Lane.ini
+# Build output
+*.exe
+*.res
+*.apk
+*.idsig
+build/
+# Local only: driver backup, retired standalone Lane Cable apps, early prototype
+backup/
+cable/
+android-cable/
+smart-volume.ps1
