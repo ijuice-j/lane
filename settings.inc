@@ -24,6 +24,8 @@ static void LoadSettings() {
   wchar_t ini[MAX_PATH]; IniPath(ini);
   g_paused = !GetPrivateProfileIntW(L"Lane", L"dim", 1, ini);
   g_keep = GetPrivateProfileIntW(L"Lane", L"keep", (int)(g_keep * 100 + 0.5f), ini) / 100.0f;
+  g_log = GetPrivateProfileIntW(L"Lane", L"log", 0, ini) != 0;   // writes Lane.log; edit Lane.ini to turn on
+  g_dimForMe = GetPrivateProfileIntW(L"Lane", L"dimforme", 1, ini) != 0;
   g_holdMs = GetPrivateProfileIntW(L"Lane", L"hold", g_holdMs, ini);
   g_upMs = GetPrivateProfileIntW(L"Lane", L"up", g_upMs, ini);
   g_remoteEnabled = GetPrivateProfileIntW(L"Lane", L"remote", 1, ini) != 0;
@@ -36,6 +38,7 @@ static void SaveSettings() {
   wchar_t ini[MAX_PATH]; IniPath(ini); wchar_t v[16];
   WritePrivateProfileStringW(L"Lane", L"dim", g_paused ? L"0" : L"1", ini);
   swprintf(v, 16, L"%d", (int)(g_keep * 100 + 0.5f)); WritePrivateProfileStringW(L"Lane", L"keep", v, ini);
+  WritePrivateProfileStringW(L"Lane", L"dimforme", g_dimForMe ? L"1" : L"0", ini);
   swprintf(v, 16, L"%lu", g_holdMs); WritePrivateProfileStringW(L"Lane", L"hold", v, ini);
   swprintf(v, 16, L"%lu", g_upMs);   WritePrivateProfileStringW(L"Lane", L"up", v, ini);
   WritePrivateProfileStringW(L"Lane", L"remote", g_remoteEnabled ? L"1" : L"0", ini);
@@ -70,9 +73,9 @@ static ULONGLONG g_copiedAt = 0; static int g_copiedId = 0;
 
 static const ARGB PAGE = 0xFFFFFFFF, CARD = 0xFFF4F4F5, LINE = 0xFFE6E6E8, INK = 0xFF0A0A0A,
                   SOFT = 0xFF6B6B70, FAINT = 0xFF9A9AA0, RED = 0xFFDA2020, OFFTRACK = 0xFFD4D4D8;
-static const int W = 760, H = 508;
+static const int W = 760, H = 572;
 
-enum { T_DIM = 1, T_REMOTE, T_MIC, T_START, KEEP_DN, KEEP_UP, HOLD_DN, HOLD_UP, UP_DN, UP_UP, COPY_REMOTE, COPY_MIC };
+enum { T_DIM = 1, T_ME, T_REMOTE, T_MIC, T_START, KEEP_DN, KEEP_UP, HOLD_DN, HOLD_UP, UP_DN, UP_UP, COPY_REMOTE, COPY_MIC };
 struct Hit { RectF r; int id; };
 static Hit g_hits[24]; static int g_nHits = 0;
 static void AddHit(float x, float y, float w, float h, int id) {
@@ -167,22 +170,25 @@ static void Draw(HDC dc) {
   const float L = 24, CW = 344;
   bool dim = !g_paused;
   Section(g, L"SPOTIFY DIMMING", L, 92);
-  Round(g, &card, nullptr, L, 116, CW, 220, 16);
+  Round(g, &card, nullptr, L, 116, CW, 284, 16);
   SwitchRow(g, L, 116, CW, L"Dim Spotify while Claude talks", dim ? L"On \u00b7 music drops when Claude speaks" : L"Off", dim ? SOFT : FAINT, dim, T_DIM);
   Divider(g, L, 180, CW - 16);
-  Text(g, L"Dim to", 14, false, dim ? INK : FAINT, L + 16, 194, 150, 24);
-  swprintf(v, 16, L"%d%%", (int)(g_keep * 100 + 0.5f)); Stepper(g, L + CW - 16, 206, v, dim, KEEP_DN, KEEP_UP);
-  Divider(g, L, 232, CW - 16);
-  Text(g, L"Wait before fading back", 14, false, dim ? INK : FAINT, L + 16, 246, 190, 24);
-  Seconds(v, g_holdMs); Stepper(g, L + CW - 16, 258, v, dim, HOLD_DN, HOLD_UP);
-  Divider(g, L, 284, CW - 16);
-  Text(g, L"Fade back over", 14, false, dim ? INK : FAINT, L + 16, 298, 190, 24);
-  Seconds(v, g_upMs); Stepper(g, L + CW - 16, 310, v, dim, UP_DN, UP_UP);
+  bool me = dim && g_dimForMe;
+  SwitchRow(g, L, 180, CW, L"Dim while you talk too", me ? L"On \u00b7 follows the mic Claude is using" : L"Off", me ? SOFT : FAINT, me, dim ? T_ME : 0);
+  Divider(g, L, 244, CW - 16);
+  Text(g, L"Dim to", 14, false, dim ? INK : FAINT, L + 16, 258, 150, 24);
+  swprintf(v, 16, L"%d%%", (int)(g_keep * 100 + 0.5f)); Stepper(g, L + CW - 16, 270, v, dim, KEEP_DN, KEEP_UP);
+  Divider(g, L, 296, CW - 16);
+  Text(g, L"Wait before fading back", 14, false, dim ? INK : FAINT, L + 16, 310, 190, 24);
+  Seconds(v, g_holdMs); Stepper(g, L + CW - 16, 322, v, dim, HOLD_DN, HOLD_UP);
+  Divider(g, L, 348, CW - 16);
+  Text(g, L"Fade back over", 14, false, dim ? INK : FAINT, L + 16, 362, 190, 24);
+  Seconds(v, g_upMs); Stepper(g, L + CW - 16, 374, v, dim, UP_DN, UP_UP);
 
   // ---- left: general ----
-  Section(g, L"GENERAL", L, 356);
-  Round(g, &card, nullptr, L, 380, CW, 64, 16);
-  SwitchRow(g, L, 380, CW, L"Start Lane with Windows", g_startup ? L"Runs in the tray when you sign in" : L"Off \u00b7 start it from the Start menu", g_startup ? SOFT : FAINT, g_startup, T_START);
+  Section(g, L"GENERAL", L, 420);
+  Round(g, &card, nullptr, L, 444, CW, 64, 16);
+  SwitchRow(g, L, 444, CW, L"Start Lane with Windows", g_startup ? L"Runs in the tray when you sign in" : L"Off \u00b7 start it from the Start menu", g_startup ? SOFT : FAINT, g_startup, T_START);
 
   // ---- right: phone remote ----
   const float R = 392;
@@ -255,6 +261,7 @@ static void CopyKey(const char *key) {
 static void Click(int id) {
   switch (id) {
   case T_DIM:    g_paused = !g_paused; if (g_paused) Restore(); break;
+  case T_ME:     g_dimForMe = !g_dimForMe; RefreshMics(); break;
   case T_REMOTE: g_remoteEnabled = !g_remoteEnabled; break;
   case T_MIC:    cable::SetEnabled(!cable::Enabled()); break;
   case T_START:  SetStartup(!g_startup); break;

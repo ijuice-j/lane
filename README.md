@@ -9,7 +9,7 @@ A tiny Windows tray app and an Android companion for Claude's voice calls: music
 
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-DA2020?logo=windows11&logoColor=white)
 ![Android 8 and up](https://img.shields.io/badge/Android-8%2B-DA2020?logo=android&logoColor=white)
-![About 320 KB](https://img.shields.io/badge/PC%20app-~320%20KB-DA2020)
+![About 340 KB](https://img.shields.io/badge/PC%20app-~340%20KB-DA2020)
 ![MIT licence](https://img.shields.io/badge/licence-MIT-DA2020)
 
 <a href="https://github.com/ijuice-j/lane/releases/latest/download/Lane.exe"><img src="https://img.shields.io/badge/Download-Lane.exe-DA2020?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Lane for Windows"></a>
@@ -26,13 +26,13 @@ A tiny Windows tray app and an Android companion for Claude's voice calls: music
 
 ---
 
-Lane sits in your tray while you talk to Claude. When Claude starts speaking, Spotify drops out of the way in an instant, then fades back a moment after Claude stops. Your phone becomes a remote with one big button to start or end the call, and it can also stream its microphone to the PC, so you can walk around and still be heard.
+Lane sits in your tray while you talk to Claude. When you or Claude speak, Spotify drops out of the way in an instant, then fades back a moment after the talking stops. Your phone becomes a remote with one big button to start or end the call, and it can also stream its microphone to the PC, so you can walk around and still be heard.
 
 ## Music that steps aside
 
-Lane listens to the Claude app's own sound, 20 times a second. The moment Claude starts talking, Spotify drops to 30% of whatever volume you had. When Claude has been quiet for a second, the music fades back up over about a second, so it never jumps.
+Lane checks the sound level of the Claude app and of the microphone it's using, 20 times a second. The moment either of you starts talking, Spotify drops to 30% of whatever volume you had. After a second of quiet, the music fades back up over about a second, so it never jumps.
 
-Only Spotify is touched, and only while Claude is actually speaking. Your own voice, notifications and other apps are left alone. Every number is adjustable in Settings: how far to dim, how long to wait, and how slowly to fade back.
+Only Spotify is touched, and only while someone on the call is speaking. Lane adapts to the noise in your room and ignores key clicks. Prefer music while you talk? Turn off **Dim while you talk too**. Every number is adjustable in Settings: how far to dim, how long to wait, and how slowly to fade back.
 
 ## One button on your phone
 
@@ -52,7 +52,7 @@ It uses the phone's voice-call processing (echo and noise cancellation), sends u
 
 | | |
 |---|---|
-| **Spotify dimming** | Drops Spotify while Claude speaks and fades it back after. Instant down, smooth up, with every timing adjustable. |
+| **Spotify dimming** | Drops Spotify while you or Claude speak and fades it back after. Instant down, smooth up, with every timing adjustable. |
 | **Call remote** | Start, end and mute Claude's voice call from your phone, with live status and a Quick Settings tile. |
 | **Phone as microphone** | Your phone's mic shows up on the PC as "Lane Cable", in every app. |
 | **Works away from home** | Through [Tailscale](https://tailscale.com) from anywhere. The phone mic also works over plain home Wi-Fi. |
@@ -65,7 +65,7 @@ Lane is native code on both sides: plain Win32 and C++ on the PC, and plain Andr
 
 | | Lane for Windows | Lane for Android |
 |---|---|---|
-| Download | **about 320 KB** | **about 170 KB** |
+| Download | **about 340 KB** | **about 170 KB** |
 | CPU, in the tray with the phone mic streaming | **under 1% of one core** | |
 | Memory, in the tray | **about 5.5 MB** private | |
 | Memory, with Settings open | about 6 MB private | |
@@ -103,7 +103,7 @@ Lane is native code on both sides: plain Win32 and C++ on the PC, and plain Andr
 
 Click the tray icon, or right-click it and choose **Settings…**. Every change saves as you make it.
 
-- **Dim Spotify while Claude talks**, with **Dim to** (5–90%), **Wait before fading back** and **Fade back over**.
+- **Dim Spotify while Claude talks**, with **Dim while you talk too**, **Dim to** (5–90%), **Wait before fading back** and **Fade back over**.
 - **Control calls from your phone**: turn the phone remote on or off, and copy its key.
 - **Use your phone as the PC mic**: turn the phone mic on or off, see whether the phone is connected, and copy its key.
 - **Start Lane with Windows**.

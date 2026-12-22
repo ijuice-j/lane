@@ -2,6 +2,7 @@
 *.key
 # Per-PC settings
 Lane.ini
+Lane.log
 # Build output
 *.exe
 *.res

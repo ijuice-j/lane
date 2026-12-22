@@ -15,7 +15,29 @@ peak meter and its own volume. Lane checks the Claude app's (`claude.exe`) meter
 - **Claude goes quiet**: Lane waits 1 s, so the music doesn't pump between sentences, then fades
   Spotify back to its original volume over 0.9 s.
 
-All four numbers can be changed in Settings or on the command line:
+### While you talk
+
+The same dimming applies while you speak, unless **Dim while you talk too** is off. Every 2 s Lane
+looks for microphones the Claude app is recording from, and reads their level every 50 ms. It reads
+only the level, never the audio itself.
+
+- You count as talking when the level is above 0.03 (0.02 for the phone mic) and above three times the
+  room's own noise, in at least 3 of the last 5 checks. That skips key clicks and bumps.
+- For the phone mic, Lane uses the level of the audio it receives, because the virtual cable
+  driver's own meter falls slowly and reads "loud" for about 3 s after speech ends.
+- With no Claude call there is no microphone to watch, so your voice does nothing.
+
+### Staying dimmed
+
+Spotify can reset its volume or open a new stream while it is dimmed. Lane compares the real volume
+with the one it set five times a second, and dims again if they differ.
+
+### Log
+
+Add `log=1` to `Lane.ini` and restart Lane to write `Lane.log`: when and why it dimmed, and the
+levels it saw each second during a call. It holds numbers only, never audio, and starts over at 1 MB.
+
+The dimming numbers can be changed in Settings or on the command line:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -73,7 +95,7 @@ streaming its mic:
 
 | | Lane for Windows |
 |---|---|
-| Size of `Lane.exe` | 318 KB |
+| Size of `Lane.exe` | 336 KB |
 | CPU in the tray, phone mic streaming | 0.6% of one core |
 | Private memory in the tray | 5.5 MB |
 | Private memory with Settings open | 5.8 MB |

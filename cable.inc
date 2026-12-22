@@ -34,7 +34,12 @@ static volatile bool g_enabled = true;   // the user's switch in Settings
 static HWND g_hwnd;
 static UINT WM_STATE;
 
+static volatile LONG g_peak = 0;               // loudest sample since TakePeak()
+
 static void Push(const short *s, int n) {
+  int peak = 0;
+  for (int i = 0; i < n; i++) { int a = s[i] < 0 ? -s[i] : s[i]; if (a > peak) peak = a; }
+  if (peak > g_peak) InterlockedExchange(&g_peak, peak);
   EnterCriticalSection(&g_lock);
   for (int i = 0; i < n; i++) {
     if (g_count == kRing) { g_head = (g_head + 1) % kRing; g_count--; }
@@ -187,6 +192,20 @@ static void Start(HWND hwnd, UINT msg) {
   LoadOrMakeKey();
   CloseHandle(CreateThread(nullptr, 0, AudioThread, nullptr, 0, nullptr));
   CloseHandle(CreateThread(nullptr, 0, ListenThread, nullptr, 0, nullptr));
+}
+
+// How loud the phone's mic was since the last call, 0 to 1.
+static float TakePeak() { return InterlockedExchange(&g_peak, 0) / 32768.0f; }
+
+// Is this capture device the microphone end of the cable?
+static bool IsCableMic(IMMDevice *d) {
+  IPropertyStore *ps = nullptr; bool yes = false;
+  if (FAILED(d->OpenPropertyStore(STGM_READ, &ps))) return false;
+  PROPVARIANT v; PropVariantInit(&v);
+  if (SUCCEEDED(ps->GetValue(kFriendlyName, &v)) && v.vt == VT_LPWSTR)
+    yes = wcsstr(v.pwszVal, L"Lane Cable") || wcsstr(v.pwszVal, L"CABLE Output");
+  PropVariantClear(&v); ps->Release();
+  return yes;
 }
 
 static bool DriverOk() { return g_deviceOk; }

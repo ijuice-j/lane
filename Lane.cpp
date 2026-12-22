@@ -1,4 +1,4 @@
-// Lane: dims Spotify while the Claude app's voice call is speaking, then fades it back.
+// Lane: dims Spotify while Claude or the user speaks on a Claude voice call, then fades it back.
 // Native Win32 tray app, plus a phone remote for starting/ending/muting the call (remote.inc).
 // Build: see build.cmd
 //
@@ -25,6 +25,8 @@
 #include <audiopolicy.h>
 #include <wchar.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <stdarg.h>
 
 // MinGW's headers only forward-declare the peak meter, so declare the one method we use.
 struct IMeter : IUnknown { virtual HRESULT STDMETHODCALLTYPE GetPeakValue(float *peak) = 0; };
@@ -38,6 +40,7 @@ static DWORD g_upMs = 900;
 static float g_threshold = 0.02f;
 static const wchar_t *kVoiceExe = L"claude.exe";   // whose sound counts as "Claude talking" (--voice)
 static const wchar_t *kMusicExe = L"Spotify.exe";  // which app gets dimmed (--music)
+static bool g_dimForMe = true;            // also dim while the user talks to Claude
 static wchar_t g_voiceBuf[64], g_musicBuf[64];
 
 static const UINT kTickMs = 50;          // check Claude's sound level 20 times a second
@@ -49,11 +52,14 @@ enum { ID_TICK = 1, ID_PAUSE = 100, ID_QUIT = 101, ID_SETTINGS = 102 };
 struct Music { ISimpleAudioVolume *vol; float base; bool haveBase; GUID group; wchar_t id[160]; };
 static const int kMax = 16;
 static IMeter *g_voice[kMax]; static int g_nVoice = 0;
+static IMeter *g_mic[4];      static int g_nMic = 0;    // microphones Claude is recording from right now
+static bool g_micIsCable = false;                       // ...and one of them is the phone, through Lane Cable
 static Music g_music[kMax];                   static int g_nMusic = 0;
 static IMMDeviceEnumerator *g_enum = nullptr;
 
 static float g_factor = 1.0f;   // 1 = full volume, g_keep = fully dimmed
 static ULONGLONG g_lastVoice = 0, g_lastRefresh = 0;
+static bool g_dimmed = false;   // Spotify's volume is lowered right now
 static bool g_paused = false;
 static GUID g_ctx;              // marks our own volume changes
 
@@ -73,15 +79,61 @@ static bool ExeIs(DWORD pid, const wchar_t *name) {
 #include "remote.inc"
 #include "cable.inc"
 
+static float g_base = 1.0f;                       // Spotify's volume before it was dimmed
+static float g_claudePeak = 0, g_youPeak = 0, g_youNeed = 0;   // levels from the last check, for the log
+static bool g_log = false;                        // log=1 in Lane.ini
+
+// Appends one line to Lane.log next to the exe (levels and volumes only, never audio). Starts over at 1 MB.
+static void Log(const char *fmt, ...) {
+  if (!g_log) return;
+  char b[256]; SYSTEMTIME t; GetLocalTime(&t);
+  int n = snprintf(b, sizeof b, "%02d:%02d:%02d.%03d  ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+  va_list a; va_start(a, fmt); int m = vsnprintf(b + n, sizeof b - n - 2, fmt, a); va_end(a);
+  n += m < 0 ? 0 : m > (int)sizeof b - n - 3 ? (int)sizeof b - n - 3 : m;
+  b[n++] = '\r'; b[n++] = '\n';
+  wchar_t path[MAX_PATH]; GetModuleFileNameW(nullptr, path, MAX_PATH);
+  wchar_t *dot = wcsrchr(path, L'.'); if (dot) wcscpy(dot, L".log");
+  HANDLE f = CreateFileW(path, FILE_APPEND_DATA | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, 0, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return;
+  if (GetFileSize(f, nullptr) > 1 << 20) SetEndOfFile(f);   // the file pointer is still at the start
+  SetFilePointer(f, 0, nullptr, FILE_END);
+  DWORD w; WriteFile(f, b, n, &w, nullptr); CloseHandle(f);
+}
+
 static void SetMusic(float f) {
   for (int i = 0; i < g_nMusic; i++) {
     Music &m = g_music[i];
-    if (!m.haveBase) { m.vol->GetMasterVolume(&m.base); m.haveBase = true; }
+    if (!m.haveBase) {
+      // A stream that appears mid-dim starts at the dimmed volume; that is not its normal volume.
+      if (g_dimmed) m.base = g_base; else { m.vol->GetMasterVolume(&m.base); g_base = m.base; }
+      m.haveBase = true;
+    }
     m.vol->SetMasterVolume(m.base * f, &g_ctx);
+  }
+  if (g_nMusic) g_dimmed = f < 1.0f;
+}
+
+// Spotify can reset its volume or open a new stream while dimmed (a track change, for example).
+// Put the dimmed volume back when that happens.
+static void KeepDimmed() {
+  if (!g_dimmed) return;
+  for (int i = 0; i < g_nMusic; i++) {
+    float v = 0, want = (g_music[i].haveBase ? g_music[i].base : g_base) * g_factor;
+    if (FAILED(g_music[i].vol->GetMasterVolume(&v))) continue;
+    if (g_music[i].haveBase && v - want < 0.02f && want - v < 0.02f) continue;
+    Log("Spotify volume was %d%% but should be %d%%: dimming it again", (int)(v * 100 + 0.5f), (int)(want * 100 + 0.5f));
+    SetMusic(g_factor);
+    return;
   }
 }
 
+static void ReleaseMics() {
+  for (int i = 0; i < g_nMic; i++) g_mic[i]->Release();
+  g_nMic = 0; g_micIsCable = false;
+}
+
 static void ReleaseAll() {
+  ReleaseMics();
   for (int i = 0; i < g_nVoice; i++) g_voice[i]->Release();
   for (int i = 0; i < g_nMusic; i++) g_music[i].vol->Release();
   g_nVoice = g_nMusic = 0;
@@ -136,21 +188,118 @@ static void Refresh() {
   for (int i = 0; i < nOld; i++) old[i].vol->Release();
 }
 
+// Find the microphones Claude is recording from. Only their level meters are read, never the audio.
+static void RefreshMics() {
+  ReleaseMics();
+  if (!g_dimForMe || g_paused) return;
+  IMMDeviceCollection *devs = nullptr;
+  if (FAILED(g_enum->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &devs))) return;
+  UINT nd = 0; devs->GetCount(&nd);
+  for (UINT d = 0; d < nd && g_nMic < 4; d++) {
+    IMMDevice *dev = nullptr; IAudioSessionManager2 *mgr = nullptr; IAudioSessionEnumerator *se = nullptr;
+    if (FAILED(devs->Item(d, &dev))) continue;
+    bool used = false;
+    if (SUCCEEDED(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, (void **)&mgr)) &&
+        SUCCEEDED(mgr->GetSessionEnumerator(&se))) {
+      int ns = 0; se->GetCount(&ns);
+      for (int s = 0; s < ns && !used; s++) {
+        IAudioSessionControl *c = nullptr; IAudioSessionControl2 *c2 = nullptr;
+        if (FAILED(se->GetSession(s, &c))) continue;
+        AudioSessionState st = AudioSessionStateInactive;
+        if (SUCCEEDED(c->GetState(&st)) && st == AudioSessionStateActive &&
+            SUCCEEDED(c->QueryInterface(__uuidof(IAudioSessionControl2), (void **)&c2))) {
+          DWORD pid = 0; c2->GetProcessId(&pid); used = ExeIs(pid, kVoiceExe);
+          c2->Release();
+        }
+        c->Release();
+      }
+      se->Release();
+    }
+    if (mgr) mgr->Release();
+    IMeter *m = nullptr;
+    // The cable driver's own meter falls slowly and reads "loud" for seconds after speech ends,
+    // so for the phone mic use the level of the audio Lane receives.
+    if (used && cable::IsCableMic(dev)) g_micIsCable = true;
+    else if (used && SUCCEEDED(dev->Activate(IID_IMeter, CLSCTX_ALL, nullptr, (void **)&m))) g_mic[g_nMic++] = m;
+    dev->Release();
+  }
+  devs->Release();
+}
+
+// True while the user is speaking: clearly above the room's own noise level, in at least 3 of the
+// last 5 checks, so key clicks and bumps don't count.
+static bool UserTalking() {
+  static float floor = 0.01f; static unsigned recent = 0;
+  if (!g_nMic && !g_micIsCable) { recent = 0; return false; }
+  float peak = g_micIsCable ? cable::TakePeak() : 0;
+  for (int i = 0; i < g_nMic; i++) { float p = 0; if (SUCCEEDED(g_mic[i]->GetPeakValue(&p)) && p > peak) peak = p; }
+  float least = g_micIsCable ? 0.02f : 0.03f;   // the phone is quieter and cleaner than a PC mic
+  float need = floor * 3 > least ? floor * 3 : least;
+  g_youPeak = peak; g_youNeed = need;
+  recent = ((recent << 1) | (peak > need ? 1u : 0u)) & 31;
+  if (peak < floor) floor += (peak - floor) * 0.2f;           // quieter room: adapt quickly
+  else if (floor < 0.05f) floor = floor * 1.005f + 0.00001f;  // noisier room: adapt slowly
+  return __builtin_popcount(recent) >= 3;
+}
+
 static void Restore() {
   if (g_factor < 1.0f) SetMusic(1.0f);
   g_factor = 1.0f;
   for (int i = 0; i < g_nMusic; i++) g_music[i].haveBase = false;
 }
 
+// Spotify's volume in the Windows mixer right now, in percent; -1 when it has no sound session.
+static int MusicPercent() {
+  float v = 0;
+  if (!g_nMusic || FAILED(g_music[0].vol->GetMasterVolume(&v))) return -1;
+  return (int)(v * 100 + 0.5f);
+}
+
+static void UpdateTip();
+
+// Keeps the hover text's live volume current: looks 5 times a second, redraws only on a change.
+static void ShowVolume(ULONGLONG now) {
+  static ULONGLONG last = 0; static int shown = -2;
+  if (now - last < 200) return;
+  last = now;
+  KeepDimmed();
+  int v = MusicPercent() + (g_factor < 1.0f ? 1000 : 0);   // also when dimming ends
+  if (v != shown) { shown = v; UpdateTip(); }
+}
+
+// One line when dimming starts or ends, and one a second during a call.
+static void LogTick(ULONGLONG now, bool claude, bool you, bool wantLow) {
+  static bool was = false; static ULONGLONG last = 0; static float c = 0, y = 0;
+  if (!g_log) return;
+  if (g_claudePeak > c) c = g_claudePeak;
+  if (g_youPeak > y) y = g_youPeak;
+  if (wantLow != was) {
+    was = wantLow;
+    if (wantLow) Log("DIM   %s speaking (Claude %.3f, you %.3f)", claude && you ? "both" : claude ? "Claude" : "you", g_claudePeak, g_youPeak);
+    else Log("BACK  quiet for %lu ms", g_holdMs);
+  }
+  if (now - last < 1000) return;
+  last = now;
+  if (g_nMic || g_micIsCable || c > 0)
+    Log("      Claude %.3f  you %.3f (needs %.3f, %s)  Spotify %d%%, %d streams%s", c, y, g_youNeed,
+        g_micIsCable ? "phone mic" : g_nMic ? "PC mic" : "no mic", MusicPercent(), g_nMusic, wantLow ? "  dimmed" : "");
+  c = y = 0;
+}
+
 static void Tick() {
   ULONGLONG now = GetTickCount64();
-  if (now - g_lastRefresh >= kRefreshMs) { Refresh(); g_lastRefresh = now; }
+  if (now - g_lastRefresh >= kRefreshMs) { Refresh(); RefreshMics(); g_lastRefresh = now; }
+  ShowVolume(now);
   if (g_paused) return;
 
+  g_claudePeak = g_youPeak = 0;
   for (int i = 0; i < g_nVoice; i++) {
-    float p = 0; if (SUCCEEDED(g_voice[i]->GetPeakValue(&p)) && p > g_threshold) { g_lastVoice = now; break; }
+    float p = 0; if (SUCCEEDED(g_voice[i]->GetPeakValue(&p)) && p > g_claudePeak) g_claudePeak = p;
   }
+  bool claude = g_claudePeak > g_threshold, you = UserTalking();
+  if (claude || you) g_lastVoice = now;
   bool wantLow = g_lastVoice && now - g_lastVoice < g_holdMs;
+  LogTick(now, claude, you, wantLow);
   float span = 1.0f - g_keep;
   if (wantLow && g_factor > g_keep) {
     float step = g_downMs <= kTickMs ? span : span * kTickMs / g_downMs;
@@ -170,9 +319,14 @@ static UINT g_taskbarCreated;
 
 static void UpdateTip() {
   const char *peer = cable::Peer();
-  swprintf(g_nid.szTip, 128, L"Lane: %s \u00b7 Spotify dims to %d%%\nPhone remote: %s\nPhone mic: %s",
+  wchar_t vol[48]; int v = MusicPercent();
+  if (v < 0) wcscpy(vol, L"not playing");
+  else if (g_factor < 1.0f && g_nMusic && g_music[0].haveBase)
+    swprintf(vol, 48, L"%d%% \u2193 dimmed from %d%%", v, (int)(g_music[0].base * 100 + 0.5f));
+  else swprintf(vol, 48, L"%d%%", v);
+  swprintf(g_nid.szTip, 128, L"Spotify now: %ls\nLane: %ls \u00b7 dims to %d%%\nPhone remote: %ls\nPhone mic: %ls", vol,
            g_paused ? L"paused" : L"on", (int)(g_keep * 100 + 0.5f), g_remoteOn && g_remoteEnabled ? L"on" : L"off",
-           !cable::Enabled() ? L"off" : !cable::DriverOk() ? L"Lane Cable driver not found" : peer[0] ? L"connected" : L"waiting for your phone");
+           !cable::Enabled() ? L"off" : !cable::DriverOk() ? L"driver not found" : peer[0] ? L"connected" : L"waiting for your phone");
   g_nid.uFlags = NIF_TIP;
   Shell_NotifyIconW(NIM_MODIFY, &g_nid);
 }
